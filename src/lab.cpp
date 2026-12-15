@@ -68,6 +68,9 @@
 //                        parent, slot, place in the ped's frame and the names the game resolves (guesses plus NAMEs). TARGET is
 //                        me (default), $ped or A:B; a MODEL is created 3 m ahead, frozen, dumped and kept as $ped; cats
 //                        dumps the domestic, feral and shorthair cats and both bobcats, deleting each after (cat ears research)
+//   mem ROOT [BYTES] [DEPTH] / memfind ROOT VALUE [DEPTH] [BYTES] / memsnap NAME ROOT [BYTES] [DEPTH] / memdiff NAME
+//                        the memory lab (memlab.cpp, which has the details): walk the game's objects from a ped, its skeleton,
+//                        a model's record (model:NAME, no ped made), a worn piece (piece:hair) or an address, read only
 #include "kerosene.h"
 
 #ifndef _WIN32
@@ -306,6 +309,7 @@ void run(const std::vector<std::string>& lines) {
             if (ok) g_lastPed = p;
             util::log("lab: create %016llX %s %llX:%llX", (unsigned long long)k, ok ? "ok" : "FAILED",
                       (unsigned long long)p.a, (unsigned long long)p.b);
+        } else if (memlab::run(t, entityArg)) {
         } else if (cmd == "bones") {
             std::vector<std::string> extra;
             for (size_t i = 2; i < t.size(); ++i) extra.push_back(t[i]);
