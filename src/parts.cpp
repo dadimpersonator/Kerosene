@@ -527,6 +527,12 @@ bool bind(int u, const Ped& me) {
 
 void tickPart(int u, const Ped& me, double now) {
     Live& l = g_live[u];
+    struct Said { std::string why; };
+    static Said said[UNITS];
+    if (l.why != said[u].why) {  // every change of what a part is waiting on, in the log
+        said[u].why = l.why;
+        if (!l.why.empty() && l.why != "off") util::log("parts: %s: %s", kUnitName[u], l.why.c_str());
+    }
     const int k = kUnitKind[u];
     const Setting& st = g_set[k];
     if (!st.on) {
@@ -590,6 +596,7 @@ void tick(double now) {
     for (const Setting& s : g_set) any = any || s.on;
     if (!g_adopted) {
         g_adopted = true;
+        util::log("parts: Worn Parts ready (ears %s, tail %s)", g_set[EARS].on ? "on" : "off", g_set[TAIL].on ? "on" : "off");
         deleteOld();
     }
     if (!any && !g_hookOk) return;
@@ -605,6 +612,8 @@ void tick(double now) {
         std::string why;
         g_hookOk = bodyshape::usePoseHook(&poseCallback, &why);
         if (!g_hookOk) {
+            static std::string said;
+            if (why != said) util::log("parts: waiting for the pose hook: %s", why.c_str()), said = why;
             for (Live& l : g_live) l.why = why;
             return;
         }
