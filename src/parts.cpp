@@ -58,15 +58,16 @@ struct Setting {
     float size = 1, spread = 0, tilt = 0;  // spread (cm) and tilt (degrees, outward): ears only
     float x = 0, y = 0, z = 0;             // cm: right, forward, up
     float pitch = 0, yaw = 0, roll = 0;    // degrees
+    std::string coat;                      // the donor's look (its items, hex, comma-separated): kept so the colour stays
 };
 Setting g_set[KINDS];
 
 void defaults(int k) {
     Setting& s = g_set[k];
-    const bool on = s.on;
+    const Setting was = s;
     s = Setting{};
-    s.on = on;
-    s.donor = kDefs[k].donor, s.size = kDefs[k].size;
+    s.on = was.on, s.donor = was.donor, s.coat = was.coat;  // Reset is size, place and turn: the cat and its coat stay
+    s.size = kDefs[k].size;
     s.x = kDefs[k].x, s.y = kDefs[k].y, s.z = kDefs[k].z;
 }
 
@@ -75,7 +76,7 @@ void load() {
     static bool loaded = false;
     if (loaded) return;
     loaded = true;
-    for (int k = 0; k < KINDS; ++k) defaults(k);
+    for (int k = 0; k < KINDS; ++k) g_set[k].donor = kDefs[k].donor, defaults(k);
     util::Ini ini;
     if (!ini.load(iniPath())) return;
     for (int k = 0; k < KINDS; ++k) {
@@ -86,6 +87,7 @@ void load() {
         s.size = ini.getf(p + "size", s.size), s.spread = ini.getf(p + "spread", s.spread), s.tilt = ini.getf(p + "tilt", s.tilt);
         s.x = ini.getf(p + "x", s.x), s.y = ini.getf(p + "y", s.y), s.z = ini.getf(p + "z", s.z);
         s.pitch = ini.getf(p + "pitch", s.pitch), s.yaw = ini.getf(p + "yaw", s.yaw), s.roll = ini.getf(p + "roll", s.roll);
+        s.coat = ini.get(p + "coat", "");
     }
 }
 void save() {
@@ -98,6 +100,7 @@ void save() {
         ini.setf(p + "size", s.size), ini.setf(p + "spread", s.spread), ini.setf(p + "tilt", s.tilt);
         ini.setf(p + "x", s.x), ini.setf(p + "y", s.y), ini.setf(p + "z", s.z);
         ini.setf(p + "pitch", s.pitch), ini.setf(p + "yaw", s.yaw), ini.setf(p + "roll", s.roll);
+        ini.set(p + "coat", s.coat);
     }
     ini.saveSoon(iniPath(), "# Kerosene Worn Parts (Wardrobe > Worn Parts): put back whenever you play; never in the game's save");
 }
@@ -262,7 +265,7 @@ struct Live {
     bool level = true;      // take "level" again at the next bind
     float hc[4] = {0, 0, 0, 1};
     bool dirty = true;      // settings changed: bind again
-    double bindAt = 0, checkAt = 0, logAt = 0;
+    double bindAt = 0, checkAt = 0, logAt = 0, quietAt = 0;
     uintptr_t boundSkel = 0;
     int boundSlots = 0;
     std::string why;        // why it isn't on, for the menu ("" when it is)
@@ -313,6 +316,8 @@ void drop(int k) {
     remember();
 }
 
+void quiet(const Ped& p, bool first);
+void coat(int k, const Ped& p);
 void make(int k) {
     Live& l = g_live[k];
     l.making = true;
@@ -341,10 +346,48 @@ void make(int k) {
         ENTITY::SET_ENTITY_COLLISION(p, FALSE, FALSE, FALSE);
         PED::SET_PED_CAN_RAGDOLL(p, FALSE);
         PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(p, TRUE);
+        quiet(p, true);
+        coat(k, p);
         l.donor = p, l.donorIdx = idx, l.on = Ped{}, l.fails = 0, l.dirty = true, l.level = true, l.boundSkel = 0;
         remember();
         util::log("parts: %s: donor %s made (%llx:%llx)", kDefs[k].key, kCats[idx].model, (unsigned long long)p.a, (unsigned long long)p.b);
     });
+}
+
+// The donor only stands there: no sounds, no wandering, no idle acts of its own (its ears and tail still move).
+void quiet(const Ped& p, bool first) {
+    AUDIO::STOP_PED_SPEAKING(p, TRUE);
+    AUDIO::STOP_CURRENT_PLAYING_AMBIENT_SPEECH(p, 0);
+    PED::_SET_PED_VOICE_VOLUME(p, 0.f);
+    AUDIO::DISABLE_PED_PAIN_AUDIO(p, TRUE);
+    if (!first) return;
+    PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS(p, FALSE);
+    PED::SET_PED_KEEP_TASK(p, TRUE);
+    TASK::TASK_STAND_STILL(p, -1);
+}
+
+// The donor's coat: the one kept in parts.ini put on, or (none kept) the one the game gave it kept.
+void coat(int k, const Ped& p) {
+    Setting& s = g_set[k];
+    std::string why;
+    if (!s.coat.empty()) {
+        std::vector<uint32_t> items;
+        for (const std::string& t : util::split(s.coat, ','))
+            if (!t.empty()) items.push_back(uint32_t(strtoul(t.c_str(), nullptr, 16)));
+        const bool ok = !items.empty() && metaped::dress(p, items, &why);
+        util::log("parts: %s: coat %s put on: %s", kDefs[k].key, s.coat.c_str(), ok ? "ok" : why.c_str());
+        return;
+    }
+    std::vector<metaped::Worn> worn;
+    if (!metaped::worn(p, &worn, &why)) {
+        util::log("parts: %s: the donor's coat can't be read: %s", kDefs[k].key, why.c_str());
+        return;
+    }
+    std::string list;
+    for (const metaped::Worn& w : worn) list += util::fmt("%s%08x", list.empty() ? "" : ",", w.item);
+    util::log("parts: %s: the donor's coat: %s (%zu items)", kDefs[k].key, list.c_str(), worn.size());
+    s.coat = list;
+    save();
 }
 
 // The donor onto your anchor bone. False (l.why says) when it can't be.
@@ -455,6 +498,10 @@ void tickPart(int k, const Ped& me, double now) {
         }
         return;
     }
+    if (now >= l.quietAt) {  // its sounds stay off (the game turns some back on)
+        l.quietAt = now + 0.5;
+        quiet(l.donor, false);
+    }
     if (l.on != me || now >= l.checkAt) {
         l.checkAt = now + 1.0;
         if (l.on != me || !ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(l.donor, me)) {
@@ -533,7 +580,13 @@ int buildMenu() {
                      [k] { touch(k); });
             std::vector<std::string> cats;
             for (const Donor& c : kCats) cats.push_back(c.label);
-            m.list("Cat", &s.donor, cats, ears ? "Whose ears." : "Whose tail (the bobcats' are short).", [k] { touch(k); }).noWrap();
+            m.list("Cat", &s.donor, cats, ears ? "Whose ears." : "Whose tail (the bobcats' are short).", [k] { g_set[k].coat.clear(), touch(k); }).noWrap();
+            m.action("New Coat", "Another of this cat's colours, the game's pick: keep pressing until you like one. The one you end on is kept.",
+                     [k] {
+                         g_set[k].coat.clear();
+                         if (g_live[k].donor.valid()) drop(k);
+                         touch(k);
+                     });
             m.real("Size", &s.size, 0.2f, 8.f, 0.1f, "%.1fx", "How big, against the cat's own.", [k] { touch(k); });
             if (ears) {
                 m.real("Spread", &s.spread, -10.f, 10.f, 0.25f, "%+.2f cm", "Both ears further apart (right) or closer (left), mirrored.", [k] { touch(k); });
