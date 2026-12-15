@@ -1,7 +1,8 @@
 // Kerosene - Worn Parts (Wardrobe > Worn Parts, experimental): cat ears and a cat tail on the character you play,
 // taken from the game's own cats (research/animals/CAT_EARS.md).
 //
-// How: a "donor" cat is made (a script ped, never in the save), attached to your head bone (ears) or pelvis (tail),
+// How: a "donor" cat is made (a script ped, never in the save; two for the ears, one ear from each), attached to your
+// head bone (ears) or pelvis (tail),
 // and on every pose of its skeleton (Body Shape's pose hook, bodyshape::usePoseHook) everything but the part is folded
 // away: the bones of the kept chains (facial_l_ear1 / facial_r_ear1 and below; skel_tail0 and below) are moved, turned
 // and scaled in the skeleton's object space onto your head or hips, and every other bone is scaled to nothing at the
@@ -37,6 +38,12 @@ const Donor kCats[] = {
 constexpr int kCatCount = int(sizeof kCats / sizeof kCats[0]);
 
 enum Kind { EARS, TAIL, KINDS };
+// Each donor cat gives one piece: the ears take two cats, one for each ear (the left cat's left ear, the right cat's
+// right ear: the rig's two ears are mirror images), so each cat moves and scales as one whole and the ears match.
+enum Unit { EAR_L, EAR_R, TAIL_U, UNITS };
+const int kUnitKind[UNITS] = {EARS, EARS, TAIL};
+const int kUnitSide[UNITS] = {-1, 1, 0};
+const char* const kUnitName[UNITS] = {"left ear", "right ear", "tail"};
 struct Def {
     const char* key;
     const char* label;
@@ -156,15 +163,15 @@ struct Ring {
         return s;
     }
 };
-Ring g_ring[KINDS];
+Ring g_ring[UNITS];
 // The frame bone as it stood in the first pose after binding: every later pose of the part is moved by the frame's
 // change from this, so the frame stands still. state 0 empty, 1 being written, 2 ready.
 struct FrameRef {
     std::atomic<int> state{0};
     float q[4], p[3];
 };
-FrameRef g_ref[KINDS];
-std::atomic<int> g_posed[KINDS];  // poses seen (logged now and then: is the donor posed every frame?)
+FrameRef g_ref[UNITS];
+std::atomic<int> g_posed[UNITS];  // poses seen (logged now and then: is the donor posed every frame?)
 
 // Pose thread: the donor's object space, every bone but the part folded to the anchor.
 void posePart(const Set& S, uintptr_t skel, FrameRef& ref) {
@@ -245,7 +252,7 @@ void posePart(const Set& S, uintptr_t skel, FrameRef& ref) {
     }
 }
 void poseCallback(uintptr_t skel) {
-    for (int k = 0; k < KINDS; ++k) {
+    for (int k = 0; k < UNITS; ++k) {
         const Set* S = g_ring[k].live.load(std::memory_order_acquire);
         if (S && S->skel == skel) {
             posePart(*S, skel, g_ref[k]);
@@ -270,7 +277,7 @@ struct Live {
     int boundSlots = 0;
     std::string why;        // why it isn't on, for the menu ("" when it is)
 };
-Live g_live[KINDS];
+Live g_live[UNITS];
 bool g_hookOk = false;
 bool g_saidFault = false;
 bool g_adopted = false;     // the donors of an earlier Kerosene (before an Insert reload) deleted
@@ -305,9 +312,9 @@ void deleteOld() {
     setEnv(nullptr);
 }
 
-void drop(int k) {
-    Live& l = g_live[k];
-    g_ring[k].live.store(nullptr, std::memory_order_release);
+void drop(int u) {
+    Live& l = g_live[u];
+    g_ring[u].live.store(nullptr, std::memory_order_release);
     if (game::exists(l.donor)) {
         ENTITY::DETACH_ENTITY(l.donor, FALSE, FALSE);
         game::deleteEntity(l.donor);
@@ -318,12 +325,13 @@ void drop(int k) {
 
 void quiet(const Ped& p, bool first);
 void coat(int k, const Ped& p);
-void make(int k) {
-    Live& l = g_live[k];
+void make(int u) {
+    Live& l = g_live[u];
+    const int k = kUnitKind[u];
     l.making = true;
     const int idx = g_set[k].donor;
-    jobs::post("Worn Parts: the donor", [k, idx] {
-        Live& l = g_live[k];
+    jobs::post("Worn Parts: the donor", [u, k, idx] {
+        Live& l = g_live[u];
         const uint64_t key = util::modelKey(kCats[idx].model);
         Ped p;
         const Ped me = game::me();
@@ -333,7 +341,7 @@ void make(int k) {
         if (!ok || !game::exists(p)) {
             l.retryAt = util::now() + 5.0;
             l.why = util::fmt("the game didn't make the %s (trying again)", kCats[idx].label);
-            if (++l.fails <= 3) util::log("parts: %s: %s couldn't be made", kDefs[k].key, kCats[idx].model);
+            if (++l.fails <= 3) util::log("parts: %s: %s couldn't be made", kUnitName[u], kCats[idx].model);
             return;
         }
         if (!g_set[k].on || g_set[k].donor != idx) {  // switched off or another donor chosen meanwhile
@@ -350,7 +358,7 @@ void make(int k) {
         coat(k, p);
         l.donor = p, l.donorIdx = idx, l.on = Ped{}, l.fails = 0, l.dirty = true, l.level = true, l.boundSkel = 0;
         remember();
-        util::log("parts: %s: donor %s made (%llx:%llx)", kDefs[k].key, kCats[idx].model, (unsigned long long)p.a, (unsigned long long)p.b);
+        util::log("parts: %s: donor %s made (%llx:%llx)", kUnitName[u], kCats[idx].model, (unsigned long long)p.a, (unsigned long long)p.b);
     });
 }
 
@@ -391,8 +399,9 @@ void coat(int k, const Ped& p) {
 }
 
 // The donor onto your anchor bone. False (l.why says) when it can't be.
-bool attachTo(int k, const Ped& me) {
-    Live& l = g_live[k];
+bool attachTo(int u, const Ped& me) {
+    Live& l = g_live[u];
+    const int k = kUnitKind[u];
     bodyshape::SkelInfo ms;
     if (!bodyshape::skeletonOf(me, &ms)) { l.why = "your skeleton can't be read yet"; return false; }
     const int bone = bodyshape::boneOf(ms, kDefs[k].anchor);
@@ -402,7 +411,7 @@ bool attachTo(int k, const Ped& me) {
     // of the last five aren't confirmed for GTA VI; these are GTA V's usual values
     ENTITY::ATTACH_ENTITY_TO_ENTITY(l.donor, me, bone, game::vec(0, 0, 0), game::vec(0, 0, 0), FALSE, FALSE, FALSE, TRUE, 2);
     const bool on = ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(l.donor, me);
-    util::log("parts: %s: attached to %s (bone %d; the natives' indices: by name %d, ped bone %d): %s", kDefs[k].key, kDefs[k].anchor, bone,
+    util::log("parts: %s: attached to %s (bone %d; the natives' indices: by name %d, ped bone %d): %s", kUnitName[u], kDefs[k].anchor, bone,
               ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME(me, int(util::joaat(kDefs[k].anchor))), PED::GET_PED_BONE_INDEX(me, int(util::joaat(kDefs[k].anchor))),
               on ? "attached" : "NOT attached");
     if (!on) { l.why = "the game didn't attach it"; return false; }
@@ -413,14 +422,15 @@ bool attachTo(int k, const Ped& me) {
 }
 
 // The pose set from the settings: UI fiber, at most every 100 ms.
-bool bind(int k, const Ped& me) {
-    Live& l = g_live[k];
+bool bind(int u, const Ped& me) {
+    Live& l = g_live[u];
+    const int k = kUnitKind[u], only = kUnitSide[u];  // only: the one ear this cat gives (0: the whole chain)
     const Setting& st = g_set[k];
     const Def& d = kDefs[k];
     bodyshape::SkelInfo ds;
     if (!bodyshape::skeletonOf(l.donor, &ds)) { l.why = "the donor's skeleton isn't there yet"; return false; }
     if (ds.slots <= 0 || ds.slots > kMaxSlots) { l.why = "the donor's skeleton is too big"; return false; }
-    Set* S = g_ring[k].fresh();
+    Set* S = g_ring[u].fresh();
     S->skel = ds.obj, S->slots = ds.slots;
     memset(S->keep, 0, sizeof S->keep);
     int roots[2] = {-1, -1};
@@ -433,8 +443,8 @@ bool bind(int k, const Ped& me) {
     if (nRoots == 1) S->pivot[1] = -1;
     const int fb = d.frame ? bodyshape::boneOf(ds, d.frame) : -1;
     S->frame = fb >= 0 ? bodyshape::slotOfBone(ds, fb) : -1;
-    if (d.frame && S->frame < 0) util::log("parts: %s: the donor has no %s; the part follows the donor's movement", d.key, d.frame);
-    if (l.level || ds.obj != l.boundSkel) g_ref[k].state.store(0, std::memory_order_release);  // take the still pose again
+    if (d.frame && S->frame < 0) util::log("parts: %s: the donor has no %s; the part follows the donor's movement", kUnitName[u], d.frame);
+    if (l.level || ds.obj != l.boundSkel) g_ref[u].state.store(0, std::memory_order_release);  // take the still pose again
     int kept = 0;
     for (int b = 0; b < int(ds.bones); ++b) {
         int x = b, side = 0;
@@ -442,6 +452,7 @@ bool bind(int k, const Ped& me) {
             if (x == roots[0]) { side = nRoots == 2 ? -1 : 2; break; }
             if (nRoots == 2 && x == roots[1]) { side = 1; break; }
         }
+        if (only && side != only) side = 0;  // the other ear comes from the other cat
         const int sl = side ? bodyshape::slotOfBone(ds, b) : -1;
         if (sl >= 0 && sl < ds.slots) S->keep[sl] = int8_t(side), ++kept;
     }
@@ -460,7 +471,7 @@ bool bind(int k, const Ped& me) {
         qnorm(h0);
         l.hc[0] = -h0[0], l.hc[1] = -h0[1], l.hc[2] = -h0[2], l.hc[3] = h0[3];
         l.level = false;
-        util::log("parts: %s: level %.3f %.3f %.3f %.3f", d.key, h0[0], h0[1], h0[2], h0[3]);
+        util::log("parts: %s: level %.3f %.3f %.3f %.3f", kUnitName[u], h0[0], h0[1], h0[2], h0[3]);
     }
     memcpy(S->hc, l.hc, 16);
     float qy[4], qx[4], qr[4], t1[4];
@@ -472,29 +483,34 @@ bool bind(int k, const Ped& me) {
     S->size = std::max(0.05f, st.size);
     S->spread = st.spread / 100.f;
     S->t[0] = st.x / 100.f, S->t[1] = st.y / 100.f, S->t[2] = st.z / 100.f;
-    g_ring[k].live.store(S, std::memory_order_release);
+    g_ring[u].live.store(S, std::memory_order_release);
     if (ds.obj != l.boundSkel || ds.slots != l.boundSlots)
-        util::log("parts: %s: bound to the donor's skeleton (%d slots, %d kept: %s)", d.key, ds.slots, kept, nRoots == 2 ? "both ears" : d.roots[0]);
+        util::log("parts: %s: bound to the donor's skeleton (%d slots, %d kept)", kUnitName[u], ds.slots, kept);
     l.boundSkel = ds.obj, l.boundSlots = ds.slots;
     l.dirty = false;
     l.why.clear();
     return true;
 }
 
-void tickPart(int k, const Ped& me, double now) {
-    Live& l = g_live[k];
+void tickPart(int u, const Ped& me, double now) {
+    Live& l = g_live[u];
+    const int k = kUnitKind[u];
     const Setting& st = g_set[k];
     if (!st.on) {
-        if (l.donor.valid()) drop(k);
+        if (l.donor.valid()) drop(u);
         l.why = "off";
         return;
     }
-    if (l.donor.valid() && (!game::exists(l.donor) || ENTITY::IS_ENTITY_DEAD(l.donor) || l.donorIdx != st.donor)) drop(k);  // gone, or another cat chosen
+    if (l.donor.valid() && (!game::exists(l.donor) || ENTITY::IS_ENTITY_DEAD(l.donor) || l.donorIdx != st.donor)) drop(u);  // gone, or another cat chosen
     if (!l.donor.valid()) {
-        g_ring[k].live.store(nullptr, std::memory_order_release);
+        g_ring[u].live.store(nullptr, std::memory_order_release);
+        if (u == EAR_R && st.coat.empty() && !g_live[EAR_L].donor.valid()) {  // the left ear's cat first: its coat for both
+            l.why = "waiting for the left ear's cat";
+            return;
+        }
         if (!l.making && now >= l.retryAt && !jobs::busy()) {
             l.why = "making the donor";
-            make(k);
+            make(u);
         }
         return;
     }
@@ -505,26 +521,31 @@ void tickPart(int k, const Ped& me, double now) {
     if (l.on != me || now >= l.checkAt) {
         l.checkAt = now + 1.0;
         if (l.on != me || !ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY(l.donor, me)) {
-            g_ring[k].live.store(nullptr, std::memory_order_release);
-            if (!attachTo(k, me)) return;
+            g_ring[u].live.store(nullptr, std::memory_order_release);
+            if (!attachTo(u, me)) return;
         }
         bodyshape::SkelInfo ds;
         if (bodyshape::skeletonOf(l.donor, &ds) && (ds.obj != l.boundSkel || ds.slots != l.boundSlots)) l.dirty = true;
     }
     if (l.dirty && now >= l.bindAt) {
         l.bindAt = now + 0.1;
-        bind(k, me);
+        bind(u, me);
     }
     if (now >= l.logAt) {  // is the donor posed (every frame?)
         l.logAt = now + 10.0;
-        const int seen = g_posed[k].exchange(0);
-        if (g_ring[k].live.load()) util::log("parts: %s: %d poses in the last 10 s", kDefs[k].key, seen);
+        const int seen = g_posed[u].exchange(0);
+        if (g_ring[u].live.load()) util::log("parts: %s: %d poses in the last 10 s", kUnitName[u], seen);
     }
 }
 
 void touch(int k) {
-    g_live[k].dirty = true;
+    for (int u = 0; u < UNITS; ++u)
+        if (kUnitKind[u] == k) g_live[u].dirty = true;
     save();
+}
+void dropKind(int k) {
+    for (int u = 0; u < UNITS; ++u)
+        if (kUnitKind[u] == k && g_live[u].donor.valid()) drop(u);
 }
 }  // namespace
 
@@ -541,7 +562,7 @@ void tick(double now) {
     if (bodyshape::poseHookFaulted()) {
         if (!g_saidFault) {
             g_saidFault = true;
-            for (int k = 0; k < KINDS; ++k) drop(k);
+            for (int u = 0; u < UNITS; ++u) drop(u);
             util::notify(i18n::tr("Worn Parts: switched off after a fault (see ViceHook.log)").c_str());
         }
         return;
@@ -557,11 +578,11 @@ void tick(double now) {
     }
     const Ped me = game::me();
     if (!game::exists(me)) return;
-    for (int k = 0; k < KINDS; ++k) tickPart(k, me, now);
+    for (int u = 0; u < UNITS; ++u) tickPart(u, me, now);
 }
 
 void off() {
-    for (int k = 0; k < KINDS; ++k) drop(k);
+    for (int u = 0; u < UNITS; ++u) drop(u);
     bodyshape::usePoseHook(nullptr);
     g_hookOk = false;
 }
@@ -584,7 +605,7 @@ int buildMenu() {
             m.action("New Coat", "Another of this cat's colours, the game's pick: keep pressing until you like one. The one you end on is kept.",
                      [k] {
                          g_set[k].coat.clear();
-                         if (g_live[k].donor.valid()) drop(k);
+                         dropKind(k);
                          touch(k);
                      });
             m.real("Size", &s.size, 0.2f, 8.f, 0.1f, "%.1fx", "How big, against the cat's own.", [k] { touch(k); });
@@ -599,16 +620,21 @@ int buildMenu() {
             m.real("Yaw", &s.yaw, -180.f, 180.f, 5.f, "%+.0f deg", "Turned left or right.", [k] { touch(k); });
             m.real("Roll", &s.roll, -180.f, 180.f, 5.f, "%+.0f deg", "Leaning to one side.", [k] { touch(k); });
             m.action("Level Again", "Takes which way is up again from how you stand now, and the cat's still pose: use it standing still if the part sits crooked.",
-                     [k] { g_live[k].level = true, g_live[k].dirty = true; });
+                     [k] {
+                         for (int u = 0; u < UNITS; ++u)
+                             if (kUnitKind[u] == k) g_live[u].level = true, g_live[u].dirty = true;
+                     });
             m.action("Reset", "Size, place and turn back to the defaults.", [k] {
                 defaults(k);
                 touch(k);
                 ui::refresh();
             });
             m.info("Status", "What the part is doing (ViceHook.log has every step, as parts: lines).", [k] {
-                const Live& l = g_live[k];
                 if (!g_set[k].on) return i18n::tr("Off");
-                return l.why.empty() ? i18n::tr("On") : i18n::tr(l.why);
+                for (int u = 0; u < UNITS; ++u)
+                    if (kUnitKind[u] == k && !g_live[u].why.empty())
+                        return k == EARS ? i18n::tr(kUnitName[u]) + ": " + i18n::tr(g_live[u].why) : i18n::tr(g_live[u].why);
+                return i18n::tr("On");
             });
         };
     }
