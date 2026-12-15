@@ -953,6 +953,7 @@ bool vhReload() {
 // A key you picked that Kerosene keeps: one it can use, and not one the emulator has (it would do both).
 static bool pickedKey(int vk) { return vk && !keyName(vk).empty() && !reservedKey(vk, nullptr); }
 int autoHotkey(Hotkey h) {
+    if (h == Hotkey::Menu) return 'K';  // Kerosene Parts Test: the menu opens with K on every emulator
     switch (layer()) {
         case Layer::Darner: return kAutoDarner[int(h)];
         case Layer::Larp: return (underMiniXS() ? kAutoMiniXS : underNerr() ? kAutoNerr : kAutoLarp)[int(h)];
