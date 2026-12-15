@@ -23,7 +23,7 @@
 
 namespace siren {
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 namespace {
 constexpr uint32_t kParts[] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u, 0x8B99F1D5u};
 constexpr int kCount = int(sizeof kParts / sizeof kParts[0]);

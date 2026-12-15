@@ -22,7 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
 #endif
@@ -129,7 +129,7 @@ std::string tagFromLocation(const std::string& loc) {
     return t.size() <= 40 ? t : std::string();
 }
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 // ---- the network (background thread only) ---------------------------------------------------------------------------
 struct Answer { int status = 0; std::string body, location; };
 

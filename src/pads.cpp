@@ -445,7 +445,7 @@ void threadBody() {
     g_open.store(0);
 }
 
-#ifdef _MSC_VER
+#ifdef KEROSENE_SEH
 DWORD runGuarded() {
     __try {
         threadBody();
@@ -959,7 +959,7 @@ bool giLayerButtons(uint32_t* buttons) {
     return ok;
 }
 
-#ifdef _MSC_VER
+#ifdef KEROSENE_SEH
 int giCreateGuarded() { __try { return giCreate(); } __except (EXCEPTION_EXECUTE_HANDLER) { return 4; } }
 int giHookGuarded(uint32_t kind) { __try { return giHook(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
 int giLayerButtonsGuarded(uint32_t* b) { __try { return giLayerButtons(b) ? 1 : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
@@ -1281,7 +1281,7 @@ bool patchLayer(int* xi, int* keys) {
     CloseHandle(snap);
     return true;
 }
-#ifdef _MSC_VER
+#ifdef KEROSENE_SEH
 int patchLayerGuarded(int* xi, int* keys) { __try { return patchLayer(xi, keys) ? 1 : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
 #else
 int patchLayerGuarded(int* xi, int* keys) { return patchLayer(xi, keys) ? 1 : 0; }
@@ -1486,7 +1486,7 @@ bool programHas(const char* text) {
     }
     return false;
 }
-#ifdef _MSC_VER
+#ifdef KEROSENE_SEH
 int programHasGuarded(const char* text) { __try { return programHas(text) ? 1 : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
 #else
 int programHasGuarded(const char* text) { return programHas(text) ? 1 : 0; }
@@ -1920,7 +1920,7 @@ void keyCheckRead(int vk, KeyCheck* o) {
         reinterpret_cast<GiReleaseFn>(vt[2])(r);
     }
 }
-#ifdef _MSC_VER
+#ifdef KEROSENE_SEH
 int keyCheckGuarded(int vk, KeyCheck* o) { __try { keyCheckRead(vk, o); return 1; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; } }
 #else
 int keyCheckGuarded(int vk, KeyCheck* o) { keyCheckRead(vk, o); return 1; }

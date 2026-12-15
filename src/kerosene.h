@@ -280,7 +280,7 @@ bool* faceIcon();
 bool* carIcon();
 void iconsChanged();
 void tick(double now);
-#if !(defined(_WIN32) && defined(_MSC_VER))
+#if !(defined(_WIN32) && defined(KEROSENE_SEH))
 void setTestMemory(const void* p, size_t n);  // simulator only: the memory the search goes through
 #endif
 }  // namespace heat
@@ -702,7 +702,28 @@ void simSet(bool on, int who);         // the simulator only: the menu acts as i
 // Lab "bones": every bone of p's skeleton (index, parent, slot, place in the ped's frame, names the game resolves from
 // guesses and extraNames) written to <Kerosene>\lab\bones_<model>.txt. Reads only; false (and why) when it can't.
 bool dumpBones(const Ped& p, const std::vector<std::string>& extraNames, std::string* why, std::string* file = nullptr);
+// Skeletons for other modules (Worn Parts). A skeleton's pose buffer: 48 bytes a slot (rotation x y z w, translation
+// x y z, pad, scale x y z, pad): the locals for `slots` slots, the root, then the object-space transforms (slot i at
+// slots + 1 + i).
+struct SkelInfo { uintptr_t obj = 0, buf = 0; int slots = 0; uint32_t rigBones = 0, bones = 0; };
+bool skeletonOf(const Ped& p, SkelInfo* out);   // UI fiber; false while it has none (or the game build is another)
+int boneOf(const SkelInfo& s, const char* name);  // the game's bone look-up (joaat of the name); -1 none
+int slotOfBone(const SkelInfo& s, int bone);      // its pose slot; -1 when it isn't posed
+int parentOfBone(const SkelInfo& s, int bone);
+bool boneWorld(const SkelInfo& s, int bone, float* pos, float* rot);  // either may be null
+void rebuildPose(uintptr_t skel);                 // pose thread: the object-space transforms again from the locals
+// fn runs on the game's posing threads after Body Shape, for every skeleton the game poses, under its own fault guard
+// (a fault switches it off for the session). UI fiber; call again until it says true (the hook may need a retry). null stops it.
+bool usePoseHook(void (*fn)(uintptr_t skel), std::string* why = nullptr);
+bool poseHookFaulted();
 }  // namespace bodyshape
+// Worn Parts (parts.cpp, Wardrobe > Worn Parts): cat ears and a cat tail from a hidden donor cat whose skeleton is folded
+// down to the part (Body Shape's pose hook). Kept in parts.ini, never in the game's save.
+namespace parts {
+int buildMenu();
+void tick(double now);  // UI fiber, every frame
+void off();             // Unload Kerosene: the donors deleted, the pose callback off
+}  // namespace parts
 // Character looks (looks.cpp, 0.10.0, pull request #26 by dschmidt10): any ped in one of its own model's looks
 // (outfit:<model>#look=N), including looks the game never picks at random (cs_mandy's look 1). Build 1.0.2.1 only:
 // signature-checked, every call guarded, off after a fault.

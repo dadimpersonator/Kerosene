@@ -14,6 +14,12 @@
 #endif
 #include <windows.h>
 
+// KEROSENE_SEH: the code that reads and patches game memory under __try / __except. Always with MSVC; the clang build
+// (build.sh) sets it, with -fasync-exceptions so __except also catches a fault inside the same function, as MSVC's does.
+#if defined(_MSC_VER) && !defined(KEROSENE_SEH)
+#define KEROSENE_SEH 1
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>

@@ -37,3 +37,21 @@ ViceHook.log gets `bodyshape: bones of ...` with the counts and the file, and ev
 - how much of the ear's base is weighted to the head bone (the head can't go fully to 0 then: some fur would show);
 - whether the pose hook sees an attached ped's skeleton every frame (an attached, frozen ped may be posed less often);
 - shadows, LOD fade with distance, first person, and cutscenes with the cats attached.
+
+## Worn Parts (in Kerosene, src/parts.cpp)
+
+Wardrobe > Body Shape's neighbour **Worn Parts** puts cat ears (skel_head) or a cat tail (skel_pelvis) on the player:
+a donor cat is spawned, attached to the bone, and Body Shape's pose hook folds every bone of the donor except the ear
+chains (facial_l/r_ear1 and below) or the tail (SKEL_Tail0 and below) to a point at the anchor, with scale 1e-4. Size is
+one value for both ears (mirrored), Spread and Tilt open them sideways. Settings are in `parts.ini`; nothing is written
+to the save, and the parts come back when a save loads. Donors are named in the env var KEROSENE_PARTS_DONORS so an
+Insert reload deletes the old ones.
+
+The pose hook now chains: if another mod (Heavy Weight) hooked the pose routine first, Kerosene hooks on top of its jump
+and logs `bodyshape: ... chained`. Heavy Weight's own installer isn't chain-aware yet, so load Heavy Weight first.
+
+### Building on Linux
+
+`build.sh` needs llvm-mingw (LLVM_MINGW=folder). `-Xclang -fasync-exceptions` gives MSVC's __except semantics (a fault
+inside the same function is caught); clang crashes with it when C++ exception cleanups are present, so the build is
+`-fno-exceptions`, and libc++ (not libstdc++, which turns `__try` into `if (true)`).

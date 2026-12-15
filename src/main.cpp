@@ -241,6 +241,7 @@ void uiMain() {
             PERF("selftest::tick", selftest::tick(now));
             PERF("lab::tick", lab::tick(now));
             PERF("bodyshape::tick", bodyshape::tick(now));
+            PERF("parts::tick", parts::tick(now));
             PERF("addons::tick", addons::tick(now, dt));
             PERF("npc::drawHud", npc::drawHud());
             PERF("freecam::drawHud", freecam::drawHud());

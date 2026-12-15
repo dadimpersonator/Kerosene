@@ -53,7 +53,7 @@
 #include <map>
 #include <set>
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 #include <intrin.h>
 #include <tlhelp32.h>
 #endif
@@ -325,7 +325,7 @@ std::string g_why;             // why the body controls can't run ("" when they 
 std::string g_poseWhy;         // why face / fit / bounce / standing can't run
 int g_state = 0;               // 0 not checked, 1 usable, -1 not usable
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 constexpr uint32_t kImageSize = 0x0B06D000u;
 constexpr uint32_t kEntityFromId = 0x04D9FA40, kSetParam = 0x04F95310;
 constexpr uint32_t kBoneIndex = 0x000746E0, kSkelUpdate = 0x04DA4DB0, kSkelPose = 0x04DA5740;
@@ -634,6 +634,41 @@ void jumpBytes(const Hook* h, uint8_t* out, size_t n) {
     const uint64_t to = reinterpret_cast<uint64_t>(h->stub);
     memcpy(out + 6, &to, 8);
 }
+// Sharing a routine with another mod's hook (Heavy Weight hooks the pose routine the same way, 0.11.1+parts): a hook of
+// this kind starts the routine with "jmp [rip+0]" to its stub, then nops. That jump is position independent, so whoever
+// hooks second copies it into its own trampoline and runs the other's stub (and with it the routine) before its own
+// callback. Both stubs then run, whichever came first.
+// The address a foreign hook's jump goes to (n bytes: the jump, then nops), or 0 when the bytes aren't one.
+uintptr_t foreignJump(uintptr_t target, size_t n) {
+    uint8_t b[24] = {};
+    uint64_t to = 0;
+    if (n < 14 || n > sizeof b || !peek(target, b, n)) return 0;
+    if (b[0] != 0xFF || b[1] != 0x25 || b[2] || b[3] || b[4] || b[5]) return 0;
+    for (size_t i = 14; i < n; ++i)
+        if (b[i] != 0x90) return 0;
+    memcpy(&to, b + 6, 8);
+    return to > 0x10000 && !inImage(uintptr_t(to)) && readable(uintptr_t(to), 16) ? uintptr_t(to) : 0;
+}
+// Whether the chain of hooks that starts with `from` (a stub) comes to `stub`: each stub of this kind calls its
+// trampoline through "call [rip+x]" in its first 16 bytes, and a chained trampoline starts with a jump to the next stub.
+bool chainReaches(uintptr_t from, uintptr_t stub) {
+    for (int hop = 0; hop < 6 && from; ++hop) {
+        if (from == stub) return true;
+        uint8_t code[16] = {};
+        if (!peek(from, code, sizeof code)) return false;
+        uintptr_t next = 0;
+        for (int i = 0; i + 6 <= int(sizeof code); ++i)
+            if (code[i] == 0xFF && code[i + 1] == 0x15) {
+                int32_t rel = 0;
+                memcpy(&rel, code + i + 2, 4);
+                uint64_t tramp = 0;
+                if (rd(from + i + 6 + intptr_t(rel), tramp)) next = foreignJump(uintptr_t(tramp), 14);
+                break;
+            }
+        from = next;
+    }
+    return false;
+}
 // "" or why not.
 std::string installHook(int which) {
     HookSite& s = g_sites[which];
@@ -643,9 +678,20 @@ std::string installHook(int which) {
         uint8_t want[24], now[24] = {};
         jumpBytes(s.h, want, s.sig->n);
         if (peek(target, now, s.sig->n) && memcmp(now, want, s.sig->n) == 0) return "";
+        // another mod hooked it after us, chained: our stub still runs
+        if (chainReaches(foreignJump(target, s.sig->n), reinterpret_cast<uintptr_t>(s.h->stub))) {
+            util::log("bodyshape: %s hook: another mod's hook runs first, then ours (chained)", s.what);
+            return "";
+        }
         return std::string("the game's ") + s.what + " routine was changed by something else";
     }
-    if (!sigOk(*s.sig)) return std::string("the game's ") + s.what + " routine isn't what 1.0.2.1 has (another mod may hook it)";
+    const uintptr_t other = sigOk(*s.sig) ? 0 : foreignJump(target, s.sig->n);
+    if (!sigOk(*s.sig) && !other) return std::string("the game's ") + s.what + " routine isn't what 1.0.2.1 has (another mod may hook it)";
+    if (other) util::log("bodyshape: %s routine already hooked by another mod (stub %p): ours goes in front, chained", s.what, reinterpret_cast<void*>(other));
+    if (s.h && !s.h->installed) {  // a stub an earlier Kerosene made but never put in: its trampoline again, from the bytes there now
+        buildHook(s.h, target, s.sig->n, s.magic);
+        FlushInstructionCache(GetCurrentProcess(), s.h, 0x1000);
+    }
     if (!s.h) {
         auto* h = static_cast<Hook*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
         if (!h) return "no memory for the stub";
@@ -1404,19 +1450,36 @@ std::string hipBind(uintptr_t ped, float off) {
 
 // ---- the callbacks the stubs call --------------------------------------------------------------
 std::atomic<int> g_poseFault{0};  // 1: a fault inside the pose callback switched the pose features off
-void poseCallback(uintptr_t skel) {
+// Another module's pose callback (Worn Parts, parts.cpp): run after Body Shape's on every skeleton the game poses, under
+// its own guard, so a fault there switches only it off.
+std::atomic<void (*)(uintptr_t)> g_extraPose{nullptr};
+std::atomic<int> g_extraFault{0};
+void extraPose(uintptr_t skel) {
+    void (*fn)(uintptr_t) = g_extraPose.load(std::memory_order_acquire);
+    if (!fn) return;
     __try {
-        hipPose(skel);
-        facePose(skel);
-        bouncePose(skel);
-        fitPose(skel);
+        fn(skel);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        g_face.live.store(nullptr);
-        g_bounce.live.store(nullptr);
-        g_fit.live.store(nullptr);
-        g_hlOff.store(0);
-        g_poseFault.store(1);
+        g_extraPose.store(nullptr);
+        g_extraFault.store(1);
     }
+}
+void poseCallback(uintptr_t skel) {
+    if (!g_poseFault.load(std::memory_order_relaxed)) {
+        __try {
+            hipPose(skel);
+            facePose(skel);
+            bouncePose(skel);
+            fitPose(skel);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            g_face.live.store(nullptr);
+            g_bounce.live.store(nullptr);
+            g_fit.live.store(nullptr);
+            g_hlOff.store(0);
+            g_poseFault.store(1);
+        }
+    }
+    extraPose(skel);
 }
 void copyJobCallback(uintptr_t job) {
     __try {
@@ -1473,7 +1536,7 @@ void wanted(const Shape& sh, const std::vector<std::pair<uint32_t, bool>>& prese
     }
 }
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 std::vector<Dof> g_dofs;
 uint64_t pedObject() { return metaped::pedObject(game::me()); }
 
@@ -1561,6 +1624,27 @@ void applyBody(uintptr_t ped, const Shape& sh, double now) {
     }
 }
 
+// The pose hook in place with our callback attached (Body Shape and Worn Parts share it). A game thread can be inside the
+// routine's first bytes at that moment: tried again a few times, 5 s apart. False until it's in; g_poseWhy says why
+// when it never will be.
+bool ensurePoseHook(double now) {
+    if (g_poseOk) return true;
+    if (!g_poseWhy.empty() || now < g_poseRetryAt) return false;
+    const std::string why = installHook(H_POSE);
+    if (!why.empty()) {
+        if (++g_poseTries < 4 && why.find("stayed inside") != std::string::npos) {
+            g_poseRetryAt = now + 5.0;
+            util::log("bodyshape: pose hook not in place yet (%s): trying again in 5 s", why.c_str());
+            return false;
+        }
+        g_poseWhy = why;
+        util::log("bodyshape: the pose hook can't go in: %s (face, fit, bounce, standing and Worn Parts can't run)", why.c_str());
+        return false;
+    }
+    attach(H_POSE, &poseCallback);
+    g_poseOk = true;
+    return true;
+}
 // The pose features (face, bounce, fit, standing): bound again when a value changed, and once a second if the
 // skeleton changed (a load, a model change, other clothes).
 void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
@@ -1579,22 +1663,10 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
     }
     if (!g_poseWhy.empty() || g_poseFault.load()) return;
     if (!g_poseOk) {
-        // a game thread can be inside the routine's first bytes at that moment: tried again a few times, 5 s apart
-        if (now < g_poseRetryAt) return;
-        const std::string why = installHook(H_POSE);
-        if (!why.empty()) {
-            if (++g_poseTries < 4 && why.find("stayed inside") != std::string::npos) {
-                g_poseRetryAt = now + 5.0;
-                util::log("bodyshape: pose hook not in place yet (%s): trying again in 5 s", why.c_str());
-                return;
-            }
-            g_poseWhy = why;
-            util::log("bodyshape: face, fit, bounce and standing can't run: %s", why.c_str());
-            util::toast("Body Shape: face, fit and bounce aren't available: %s", i18n::tr(why).c_str());
+        if (!ensurePoseHook(now)) {
+            if (!g_poseWhy.empty()) util::toast("Body Shape: face, fit and bounce aren't available: %s", i18n::tr(g_poseWhy).c_str());
             return;
         }
-        attach(H_POSE, &poseCallback);
-        g_poseOk = true;
     }
     if (hipShare >= 0.01f && !g_hipJobs) {
         g_hipJobs = true;  // tried once
@@ -1637,7 +1709,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
 //  Public
 // ============================================================================================
 bool supported(std::string* why) {
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     const bool ok = check();
     if (!ok && why) *why = g_why;
     return ok;
@@ -1653,7 +1725,7 @@ bool supported(std::string* why) {
 // own bone look-up (0x000746E0, joaat of the name) maps to it. Names aren't stored by index anywhere Kerosene knows, so
 // a bone no guess hits shows by position alone: ears are two small chains above the head, mirrored in x. Also probes
 // the skeleton data (skeleton +0x18) for a table of name strings and logs it when one is found. Reads only.
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 namespace {
 std::vector<std::string> boneGuesses(const std::vector<std::string>& extra) {
     std::vector<std::string> g = extra;
@@ -1748,7 +1820,7 @@ std::vector<std::string> probeNames(uintptr_t sd, uint32_t n0, std::string* wher
 #endif
 
 bool dumpBones(const Ped& p, const std::vector<std::string>& extraNames, std::string* why, std::string* file) {
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     auto fail = [&](const std::string& w) { if (why) *why = w; return false; };
     if (!check()) return fail(g_why);
     if (!g_poseWhy.empty()) return fail(g_poseWhy);
@@ -1823,6 +1895,60 @@ bool dumpBones(const Ped& p, const std::vector<std::string>& extraNames, std::st
     return false;
 #endif
 }
+// ---- skeletons for other modules (Worn Parts, parts.cpp) ---------------------------------------------
+#if defined(_WIN32) && defined(KEROSENE_SEH)
+bool skeletonOf(const Ped& p, SkelInfo* out) {
+    *out = SkelInfo{};
+    if (!check() || !g_poseWhy.empty()) return false;
+    const uintptr_t ped = uintptr_t(metaped::pedObject(p));
+    Skel s;
+    if (!ped || !openSkel(ped, s)) return false;
+    out->obj = s.obj, out->buf = s.buf, out->slots = s.n, out->rigBones = s.n0, out->bones = s.count;
+    return true;
+}
+namespace {
+Skel asSkel(const SkelInfo& i) {
+    Skel s;
+    s.obj = i.obj, s.buf = i.buf, s.n = i.slots, s.n0 = i.rigBones, s.count = i.bones;
+    return s;
+}
+}  // namespace
+int boneOf(const SkelInfo& s, const char* name) { return s.obj ? boneIndex(s.obj, name) : -1; }
+int slotOfBone(const SkelInfo& s, int bone) { return s.obj ? slotOf(asSkel(s), bone) : -1; }
+int parentOfBone(const SkelInfo& s, int bone) { return s.obj ? parentOf(asSkel(s), bone) : -1; }
+bool boneWorld(const SkelInfo& s, int bone, float* pos, float* rot) {
+    return s.obj && (!pos || worldPos(s.obj, bone, pos)) && (!rot || worldRot(s.obj, bone, rot));
+}
+void rebuildPose(uintptr_t skel) { reinterpret_cast<UpdateFn>(g_base + kSkelUpdate)(skel); }
+bool usePoseHook(void (*fn)(uintptr_t), std::string* why) {
+    if (!fn) {
+        g_extraPose.store(nullptr, std::memory_order_release);
+        return true;
+    }
+    if (!check()) { if (why) *why = g_why; return false; }
+    if (g_extraFault.load()) { if (why) *why = "it was switched off after a fault (see ViceHook.log)"; return false; }
+    if (!ensurePoseHook(util::now())) {
+        if (why) *why = g_poseWhy.empty() ? "waiting for the pose hook" : g_poseWhy;
+        return false;
+    }
+    g_extraPose.store(fn, std::memory_order_release);
+    return true;
+}
+bool poseHookFaulted() { return g_extraFault.load() != 0; }
+#else
+bool skeletonOf(const Ped&, SkelInfo* out) { *out = SkelInfo{}; return false; }
+int boneOf(const SkelInfo&, const char*) { return -1; }
+int slotOfBone(const SkelInfo&, int) { return -1; }
+int parentOfBone(const SkelInfo&, int) { return -1; }
+bool boneWorld(const SkelInfo&, int, float*, float*) { return false; }
+void rebuildPose(uintptr_t) {}
+bool usePoseHook(void (*fn)(uintptr_t), std::string* why) {
+    if (fn && why) *why = "needs game build 1.0.2.1";
+    return !fn;
+}
+bool poseHookFaulted() { return false; }
+#endif
+
 void simSet(bool on, int who) {
     g_simOn = on;
     g_simWho = who == JASON ? JASON : LUCIA;
@@ -1834,7 +1960,7 @@ void tick(double now) {
         g_dirtySave = false;
         save();
     }
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     if (!check()) return;
     if (g_coreFault.load()) {
         static bool told = false;
@@ -1936,7 +2062,7 @@ void tick(double now) {
 }
 
 void off() {
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     if (g_state > 0 && g_ped && g_pedWho >= 0) {
         if (const uintptr_t store = storeOf(g_ped))
             for (const auto& w : g_written) {
@@ -1962,7 +2088,7 @@ void off() {
 }
 
 void shutdown(bool processExit) {
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     // DllMain: no game calls. The stubs stay (they're never freed); only our callbacks go, once no thread is inside
     // them. When the whole game is exiting its other threads are gone already: nothing to wait for.
     g_face.live.store(nullptr);
@@ -1980,7 +2106,7 @@ void shutdown(bool processExit) {
 // ============================================================================================
 namespace {
 void refreshWho() {
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     if (check()) g_who = playedWho();
 #else
     g_who = g_simOn ? g_simWho : -1;
@@ -2023,7 +2149,7 @@ void setAll(Shape& s, int kind, float v) {
 // The body controls the character's body has (a man's body has no breast controls, say).
 std::set<uint32_t> presentControls() {
     std::set<uint32_t> out;
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
     if (!check() || g_coreFault.load()) return out;
     if (const uintptr_t store = storeOf(uintptr_t(pedObject()))) {
         dofsOf(store, g_dofs);

@@ -2869,8 +2869,9 @@ int buildMenu() {
     g_storyDelete = ui::create("Delete an Outfit", "wardrobe_outfits_delete");
     buildLiveMenus();
     const int shape = bodyshape::buildMenu();  // 0.10.0: Jason's and Lucia's body, face, fit and bounce
+    const int worn = parts::buildMenu();       // Worn Parts: cat ears and tail
 
-    ui::get(id).rebuild = [clothing, body, shape](ui::Menu& m) {
+    ui::get(id).rebuild = [clothing, body, shape, worn](ui::Menu& m) {
         // A model you became in Model Changer has no wardrobe: the same page, on its live look (0.10.0).
         const Ped me = game::me();
         if (game::exists(me) && game::basePed() != me) {  // you became another ped (Model Changer)
@@ -2919,6 +2920,7 @@ int buildMenu() {
             .markNew("0.11.0");
         m.link("Body Shape", shape, "Reshape the character you play: fat and muscle per body part, chest, hips, butt, body size, face shape, "
                "clothes fit and bounce. Jason and Lucia each keep their own.").exp();
+        m.link("Worn Parts", worn, "Cat ears and a cat's tail, from the game's own cats: size, place and turn. Kept between sessions, never in the save.").exp();
         m.link("Outfits", g_outfitsMenu, "Save what you're wearing, change back, or go back to the original outfit.");
         m.action("Restore Story Outfit", "Put back the mission outfit that was on before the first wardrobe change (the prison jumpsuit, for example).",
                  [] { restoreStoryOutfit(); });

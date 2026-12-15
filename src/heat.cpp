@@ -50,7 +50,7 @@ constexpr size_t kPairOff = 0xC0, kTierOff = 0xD0, kRecordSize = 0xD8;
 constexpr size_t kFaceFrom = 0x10, kFaceTo = 0x30;      // hair, face, hat, glasses: the appearance icon
 constexpr size_t kOutfitFrom = 0x30, kOutfitTo = 0x3C;  // shirt, trousers: the clothing icon
 constexpr size_t kCarFrom = 0x70, kCarTo = 0x78;        // the vehicle model the police saw, and a hash after it
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 constexpr uintptr_t kScanFrom = 0x10000, kScanTo = 0x200000000ull;  // below 8 GB: where every record seen was
 #else
 constexpr uintptr_t kScanFrom = 0x10000, kScanTo = ~uintptr_t(0);    // simulator: its test memory, wherever it is
@@ -69,7 +69,7 @@ int tierOf(uint32_t v) {
 }
 
 // ---- memory access: guarded in the game (no C++ objects in these functions: SEH rules), plain in the simulator ------
-#if defined(_WIN32) && defined(_MSC_VER)
+#if defined(_WIN32) && defined(KEROSENE_SEH)
 bool peek(uintptr_t src, void* dst, size_t n) {
     __try {
         memcpy(dst, reinterpret_cast<const void*>(src), n);
@@ -337,7 +337,7 @@ void tick(double now) {  // UI fiber: once a second, drops the records the game 
     forgetGone();
 }
 
-#if !(defined(_WIN32) && defined(_MSC_VER))
+#if !(defined(_WIN32) && defined(KEROSENE_SEH))
 void setTestMemory(const void* p, size_t n) {  // simulator only: the memory the search goes through
     g_testMemory.clear();
     if (p && n) g_testMemory.push_back({reinterpret_cast<uintptr_t>(p), reinterpret_cast<uintptr_t>(p) + n});

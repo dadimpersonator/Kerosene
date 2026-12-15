@@ -445,6 +445,7 @@ int buildMenu() {
             npc::reset();
             vautodrive::reset();
             bodyshape::off();
+            parts::off();
             addons::shutdown();
             ui::close();
             g_unloaded = true;
