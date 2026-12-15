@@ -42,12 +42,14 @@ struct Def {
     const char* label;
     const char* anchor;     // your bone it sits on
     const char* roots[2];   // the kept chains (each with every bone below it); two: mirrored left / right
+    const char* frame;      // the donor's bone the part is held still against (its head for ears): the part keeps its
+                            // own movement (an ear's twitch, a tail's swish) but not the donor's (the cat looking about)
     int donor;              // default donor
     float size, x, y, z;    // defaults: size, and the place in cm (right, forward, up) from the anchor bone
 };
 const Def kDefs[KINDS] = {
-    {"ears", "Cat Ears", "skel_head", {"facial_l_ear1", "facial_r_ear1"}, 0, 3.0f, 0.f, 0.f, 13.f},
-    {"tail", "Cat Tail", "skel_pelvis", {"skel_tail0", nullptr}, 0, 2.0f, 0.f, -12.f, 0.f},
+    {"ears", "Cat Ears", "skel_head", {"facial_l_ear1", "facial_r_ear1"}, "skel_head", 0, 3.0f, 0.f, 0.f, 13.f},
+    {"tail", "Cat Tail", "skel_pelvis", {"skel_tail0", nullptr}, "skel_pelvis", 0, 2.0f, 0.f, -12.f, 0.f},
 };
 
 struct Setting {
@@ -133,6 +135,7 @@ struct Set {
     uintptr_t skel = 0;
     int slots = 0;
     int pivot[2] = {-1, -1};     // the chains' root slots (ears: left, right)
+    int frame = -1;              // the slot of the donor bone held still (-1: none)
     int8_t keep[kMaxSlots];      // 0 folded away; -1 / +1 left / right ear chain; 2 kept, no side
     float hc[4] = {0, 0, 0, 1};  // the anchor bone's turn from upright, taken out (the conjugate of "level")
     float ru[4] = {0, 0, 0, 1};  // the user's turn
@@ -151,15 +154,50 @@ struct Ring {
     }
 };
 Ring g_ring[KINDS];
+// The frame bone as it stood in the first pose after binding: every later pose of the part is moved by the frame's
+// change from this, so the frame stands still. state 0 empty, 1 being written, 2 ready.
+struct FrameRef {
+    std::atomic<int> state{0};
+    float q[4], p[3];
+};
+FrameRef g_ref[KINDS];
 std::atomic<int> g_posed[KINDS];  // poses seen (logged now and then: is the donor posed every frame?)
 
 // Pose thread: the donor's object space, every bone but the part folded to the anchor.
-void posePart(const Set& S, uintptr_t skel) {
+void posePart(const Set& S, uintptr_t skel, FrameRef& ref) {
     const uintptr_t buf = *reinterpret_cast<const uintptr_t*>(skel);
     const int n = *reinterpret_cast<const int32_t*>(skel + 0x1D8);
     if (!buf || n != S.slots) return;
     bodyshape::rebuildPose(skel);  // this pose's object-space transforms
     auto G = [&](int sl) { return reinterpret_cast<float*>(buf + size_t(n + 1 + sl) * 48); };
+    if (S.frame >= 0 && S.frame < n) {  // hold the frame bone still: undo its movement since the reference
+        const float* f = G(S.frame);
+        if (!std::isfinite(f[0] + f[1] + f[2] + f[3] + f[4] + f[5] + f[6])) return;
+        int st = ref.state.load(std::memory_order_acquire);
+        if (st == 0 && ref.state.compare_exchange_strong(st, 1)) {
+            memcpy(ref.q, f, 16), memcpy(ref.p, f + 4, 12);
+            qnorm(ref.q);
+            ref.state.store(2, std::memory_order_release);
+        }
+        if (ref.state.load(std::memory_order_acquire) == 2) {
+            float qf[4], cf[4], M[4], fp[3];
+            memcpy(qf, f, 16), memcpy(fp, f + 4, 12);
+            qnorm(qf);
+            cf[0] = -qf[0], cf[1] = -qf[1], cf[2] = -qf[2], cf[3] = qf[3];
+            qmul(ref.q, cf, M);  // the frame's turn back to where it stood
+            for (int sl = 0; sl < n; ++sl) {
+                const int k = S.keep[sl];
+                if (!k) continue;
+                float* g = G(sl);
+                const float d[3] = {g[4] - fp[0], g[5] - fp[1], g[6] - fp[2]};
+                float r[3], q[4];
+                qrot(M, d, r);
+                qmul(M, g, q);
+                g[4] = ref.p[0] + r[0], g[5] = ref.p[1] + r[1], g[6] = ref.p[2] + r[2];
+                memcpy(g, q, 16);
+            }
+        }
+    }
     float P[3], E[2][3] = {};
     if (S.pivot[1] >= 0) {
         for (int a = 0; a < 3; ++a) {
@@ -207,7 +245,7 @@ void poseCallback(uintptr_t skel) {
     for (int k = 0; k < KINDS; ++k) {
         const Set* S = g_ring[k].live.load(std::memory_order_acquire);
         if (S && S->skel == skel) {
-            posePart(*S, skel);
+            posePart(*S, skel, g_ref[k]);
             g_posed[k].fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -350,6 +388,10 @@ bool bind(int k, const Ped& me) {
         if (S->pivot[r] < 0) { l.why = util::fmt("this donor has no %s", d.roots[r]); return false; }
     }
     if (nRoots == 1) S->pivot[1] = -1;
+    const int fb = d.frame ? bodyshape::boneOf(ds, d.frame) : -1;
+    S->frame = fb >= 0 ? bodyshape::slotOfBone(ds, fb) : -1;
+    if (d.frame && S->frame < 0) util::log("parts: %s: the donor has no %s; the part follows the donor's movement", d.key, d.frame);
+    if (l.level || ds.obj != l.boundSkel) g_ref[k].state.store(0, std::memory_order_release);  // take the still pose again
     int kept = 0;
     for (int b = 0; b < int(ds.bones); ++b) {
         int x = b, side = 0;
@@ -503,7 +545,7 @@ int buildMenu() {
             m.real("Pitch", &s.pitch, -180.f, 180.f, 5.f, "%+.0f deg", "Turned forward or back.", [k] { touch(k); });
             m.real("Yaw", &s.yaw, -180.f, 180.f, 5.f, "%+.0f deg", "Turned left or right.", [k] { touch(k); });
             m.real("Roll", &s.roll, -180.f, 180.f, 5.f, "%+.0f deg", "Leaning to one side.", [k] { touch(k); });
-            m.action("Level Again", "Takes which way is up again from how you stand now: use it standing still if the part sits crooked.",
+            m.action("Level Again", "Takes which way is up again from how you stand now, and the cat's still pose: use it standing still if the part sits crooked.",
                      [k] { g_live[k].level = true, g_live[k].dirty = true; });
             m.action("Reset", "Size, place and turn back to the defaults.", [k] {
                 defaults(k);
