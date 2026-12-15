@@ -374,7 +374,19 @@ void quiet(const Ped& p, bool first) {
     PED::_SET_PED_VOICE_VOLUME(p, 0.f);
     AUDIO::DISABLE_PED_PAIN_AUDIO(p, TRUE);
     if (!first) return;
+    // Everything it would do on its own, off: tasks, idle and gesture animations, looking and reaching (IK), fleeing,
+    // gravity and loading collision around it. What's left is its skeleton being posed, which the part needs.
+    TASK::CLEAR_PED_TASKS_IMMEDIATELY(p, FALSE, FALSE);
     PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS(p, FALSE);
+    PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS(p, FALSE);
+    PED::SET_PED_CAN_PLAY_GESTURE_ANIMS(p, FALSE, 0);
+    PED::SET_PED_CAN_HEAD_IK(p, FALSE);
+    PED::SET_PED_CAN_ARM_IK(p, FALSE);
+    PED::SET_PED_LEG_IK_MODE(p, 0);
+    PED::SET_PED_FLEE_ATTRIBUTES(p, 0, FALSE);
+    PED::SET_PED_GRAVITY(p, FALSE);
+    ENTITY::SET_ENTITY_HAS_GRAVITY(p, FALSE);
+    ENTITY::SET_ENTITY_LOAD_COLLISION_FLAG(p, FALSE);
     PED::SET_PED_KEEP_TASK(p, TRUE);
     TASK::TASK_STAND_STILL(p, -1);
 }
