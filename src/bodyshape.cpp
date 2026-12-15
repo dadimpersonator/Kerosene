@@ -1647,6 +1647,182 @@ bool supported(std::string* why) {
     return false;
 #endif
 }
+// ---- bone dump (lab "bones", the cat-ears research) -------------------------------------------------
+// Every bone of a ped's skeleton: its index, parent, pose slot, where it sits in the ped's own frame (metres from bone
+// 0, the root: x right, y forward, z up as the root is turned) and every name from a list of guesses that the game's
+// own bone look-up (0x000746E0, joaat of the name) maps to it. Names aren't stored by index anywhere Kerosene knows, so
+// a bone no guess hits shows by position alone: ears are two small chains above the head, mirrored in x. Also probes
+// the skeleton data (skeleton +0x18) for a table of name strings and logs it when one is found. Reads only.
+#if defined(_WIN32) && defined(_MSC_VER)
+namespace {
+std::vector<std::string> boneGuesses(const std::vector<std::string>& extra) {
+    std::vector<std::string> g = extra;
+    auto add = [&](const std::string& s) { g.push_back(s); };
+    const char* const pre[] = {"skel_", "ch_", "fb_", "fx_", "ph_", "ik_", "facial_", ""};
+    const char* const side[] = {"l_", "r_", "left_", "right_"};
+    const char* const sfx[] = {"_l", "_r", "_left", "_right"};
+    // spine, neck, head
+    for (const char* p : pre) {
+        for (const char* b : {"root", "pelvis", "pelvis1", "pelvisroot", "spine_root", "spineroot", "head", "jaw", "snout", "nose", "mouth",
+                              "tongue", "tongue1", "tongue2", "tongue3", "lip", "upperlip", "lowerlip", "chin", "skull", "brow", "forehead",
+                              "ears", "ear", "tail", "neck", "spine", "mane", "whisker", "whiskers", "hair", "chest", "belly", "hips",
+                              "facial", "face", "faceroot", "face_root", "headroot", "head_root", "jaw_root", "lookat", "camera"})
+            add(std::string(p) + b);
+        for (int i = 0; i <= 12; ++i)
+            for (const char* b : {"spine", "neck", "tail", "head", "jaw", "tongue", "ear", "ears", "mane"}) {
+                add(util::fmt("%s%s%d", p, b, i));
+                add(util::fmt("%s%s_%d", p, b, i));
+                add(util::fmt("%s%s%02d", p, b, i));
+                add(util::fmt("%s%s_%02d", p, b, i));
+                add(util::fmt("%s%s_%03d", p, b, i));
+            }
+    }
+    // sided bones: legs, arms, ears, eyes, whiskers
+    const char* const sided[] = {"ear", "ear_base", "earbase", "ear_tip", "eartip", "ear_mid", "earmid", "ear_root", "earroot", "eye",
+                                 "eyeball", "eyelid", "upperlid", "lowerlid", "brow", "cheek", "whisker", "whiskers", "lip", "nostril",
+                                 "clavicle", "upperarm", "forearm", "hand", "finger00", "finger01", "thigh", "calf", "foot", "toe0", "toe1",
+                                 "toe", "paw", "frontleg", "backleg", "hindleg", "shoulder", "hip", "knee", "elbow", "wrist", "ankle"};
+    for (const char* p : pre)
+        for (const char* b : sided) {
+            for (const char* s : side) {
+                add(std::string(p) + s + b);
+                for (int i = 0; i <= 6; ++i) {
+                    add(util::fmt("%s%s%s%d", p, s, b, i));
+                    add(util::fmt("%s%s%s_%d", p, s, b, i));
+                    add(util::fmt("%s%s%s%02d", p, s, b, i));
+                    add(util::fmt("%s%s%s_%02d", p, s, b, i));
+                }
+            }
+            for (const char* s : sfx) {
+                add(std::string(p) + b + s);
+                for (int i = 0; i <= 6; ++i) {
+                    add(util::fmt("%s%s%d%s", p, b, i, s));
+                    add(util::fmt("%s%s_%d%s", p, b, i, s));
+                    add(util::fmt("%s%s%02d%s", p, b, i, s));
+                }
+            }
+        }
+    return g;
+}
+bool asciiAt(uintptr_t a, std::string* out) {
+    char buf[64] = {};
+    if (a < 0x10000 || !readable(a, 1) || !peek(a, buf, readable(a, sizeof buf) ? sizeof buf : 1)) return false;
+    size_t n = 0;
+    while (n < sizeof buf && buf[n]) {
+        if (buf[n] < 0x20 || buf[n] > 0x7E) return false;
+        ++n;
+    }
+    if (n < 2 || n >= sizeof buf) return false;
+    if (out) out->assign(buf, n);
+    return true;
+}
+// A table of bone records in the skeleton data whose entries hold a pointer to the bone's name: the first one found as
+// {pointer at sd + off} + i * stride + field, checked on its first three entries. Returns the names of the rig's bones.
+std::vector<std::string> probeNames(uintptr_t sd, uint32_t n0, std::string* where) {
+    std::vector<std::string> names;
+    if (sd < 0x10000 || !n0) return names;
+    for (uint32_t off = 0; off < 0x100; off += 8) {
+        uintptr_t tab = 0;
+        if (!rd(sd + off, tab) || tab < 0x10000) continue;
+        for (uint32_t stride : {8u, 0x10u, 0x20u, 0x30u, 0x40u, 0x48u, 0x50u, 0x58u, 0x60u, 0x70u, 0x80u}) {
+            for (uint32_t field = 0; field < stride; field += 8) {
+                bool ok = true;
+                for (uint32_t i = 0; i < 3 && i < n0 && ok; ++i) {
+                    uintptr_t p = 0;
+                    ok = rd(tab + size_t(i) * stride + field, p) && asciiAt(p, nullptr);
+                }
+                if (!ok) continue;
+                for (uint32_t i = 0; i < n0; ++i) {
+                    uintptr_t p = 0;
+                    std::string s;
+                    names.push_back(rd(tab + size_t(i) * stride + field, p) && asciiAt(p, &s) ? s : std::string());
+                }
+                if (where) *where = util::fmt("skeleton data +0x%X -> table, stride 0x%X, name at +0x%X", off, stride, field);
+                return names;
+            }
+        }
+    }
+    return names;
+}
+}  // namespace
+#endif
+
+bool dumpBones(const Ped& p, const std::vector<std::string>& extraNames, std::string* why, std::string* file) {
+#if defined(_WIN32) && defined(_MSC_VER)
+    auto fail = [&](const std::string& w) { if (why) *why = w; return false; };
+    if (!check()) return fail(g_why);
+    if (!g_poseWhy.empty()) return fail(g_poseWhy);
+    const uintptr_t ped = uintptr_t(metaped::pedObject(p));
+    if (!ped) return fail("no such ped");
+    Skel s;
+    if (!openSkel(ped, s)) return fail("no skeleton yet (still loading?)");
+
+    // names by guess: the game's own look-up, so a hit is the game's name for that bone
+    std::map<int, std::vector<std::string>> named;
+    std::set<uint32_t> tried;
+    for (const std::string& nm : boneGuesses(extraNames)) {
+        const uint32_t id = util::joaat(nm.c_str());
+        if (!tried.insert(id).second) continue;
+        const int ix = boneIndex(s.obj, nm.c_str());
+        if (ix >= 0 && ix < int(s.count)) named[ix].push_back(util::lower(nm));
+    }
+    uintptr_t sd = 0;
+    rd(s.obj + 0x18, sd);
+    std::string tableWhere;
+    const std::vector<std::string> table = probeNames(sd, s.n0, &tableWhere);
+
+    // positions in the root's frame
+    float r0[3] = {}, q0[4] = {0, 0, 0, 1};
+    const bool haveRoot = worldPos(s.obj, 0, r0) && worldRot(s.obj, 0, q0);
+    const float qi[4] = {-q0[0], -q0[1], -q0[2], q0[3]};
+
+    const uint64_t model = game::modelOf(p);
+    std::string name = peds::nameOf(model);
+    for (char& c : name)
+        if (!isalnum(uint8_t(c)) && c != '_') c = '_';
+    const std::wstring dir = util::dataDir() + L"lab\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring path = dir + util::toWide("bones_" + name + ".txt");
+    std::string out = util::fmt("# Kerosene bone dump: %s (model %016llX)\n", peds::nameOf(model).c_str(), (unsigned long long)model);
+    out += util::fmt("# rig bones %u, all bones %u, posed slots %d; positions in metres from bone 0, in its frame (x right, y forward, z up)\n",
+                     s.n0, s.count, s.n);
+    out += util::fmt("# name table: %s\n", table.empty() ? "none found" : tableWhere.c_str());
+    out += "# idx parent slot        x        y        z  | names (table, then guesses the game resolves to this bone)\n";
+    int unnamed = 0;
+    for (int b = 0; b < int(s.count); ++b) {
+        float w[3] = {}, l[3] = {};
+        const bool havePos = haveRoot && worldPos(s.obj, b, w);
+        if (havePos) {
+            const float d[3] = {w[0] - r0[0], w[1] - r0[1], w[2] - r0[2]};
+            qrot(qi, d, l);
+        }
+        std::string names;
+        if (b < int(table.size()) && !table[size_t(b)].empty()) names = "[" + table[size_t(b)] + "]";
+        auto it = named.find(b);
+        if (it != named.end())
+            for (const std::string& nm : it->second) names += (names.empty() ? "" : " ") + nm;
+        if (names.empty()) ++unnamed;
+        if (havePos)
+            out += util::fmt("%5d %6d %4d %8.3f %8.3f %8.3f  | %s\n", b, parentOf(s, b), slotOf(s, b), l[0], l[1], l[2], names.c_str());
+        else
+            out += util::fmt("%5d %6d %4d        ?        ?        ?  | %s\n", b, parentOf(s, b), slotOf(s, b), names.c_str());
+    }
+    if (!util::writeFile(path, out)) return fail("can't write " + util::toUtf8(path));
+    util::log("bodyshape: bones of %s: %u bones (%u in the rig), %d named by guess, %d unnamed, name table %s -> %s",
+              peds::nameOf(model).c_str(), s.count, s.n0, int(named.size()), unnamed, table.empty() ? "not found" : tableWhere.c_str(),
+              util::toUtf8(path).c_str());
+    for (const auto& kv : named)
+        for (const std::string& nm : kv.second)
+            if (nm.find("ear") != std::string::npos || nm.find("tail") != std::string::npos)
+                util::log("bodyshape:   bone %d: %s", kv.first, nm.c_str());
+    if (file) *file = util::toUtf8(path);
+    return true;
+#else
+    (void)p, (void)extraNames, (void)file;
+    if (why) *why = "needs game build 1.0.2.1";
+    return false;
+#endif
+}
 void simSet(bool on, int who) {
     g_simOn = on;
     g_simWho = who == JASON ? JASON : LUCIA;

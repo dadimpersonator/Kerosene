@@ -699,6 +699,9 @@ void tick(double now);                 // UI fiber, every frame: holds what is s
 void off();                            // Unload Kerosene: the character's own body back, settings saved
 void shutdown(bool processExit);       // DllMain detach: our pose callbacks off (no game calls; waits unless the game is exiting)
 void simSet(bool on, int who);         // the simulator only: the menu acts as if the game were there (who 0 Jason, 1 Lucia)
+// Lab "bones": every bone of p's skeleton (index, parent, slot, place in the ped's frame, names the game resolves from
+// guesses and extraNames) written to <Kerosene>\lab\bones_<model>.txt. Reads only; false (and why) when it can't.
+bool dumpBones(const Ped& p, const std::vector<std::string>& extraNames, std::string* why, std::string* file = nullptr);
 }  // namespace bodyshape
 // Character looks (looks.cpp, 0.10.0, pull request #26 by dschmidt10): any ped in one of its own model's looks
 // (outfit:<model>#look=N), including looks the game never picks at random (cs_mandy's look 1). Build 1.0.2.1 only:

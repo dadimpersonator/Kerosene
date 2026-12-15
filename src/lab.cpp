@@ -64,6 +64,10 @@
 //   blipclear [clear]    REMOVE_BLIP every lab blip, by pointer as in GTA V and RDR2 (or _CLEAR_BLIP by id with "clear")
 //   bg spawn N | bg state | bg dismiss | bg enemy [N] [armed] | bg jump M   bodyguards (see the bg branch below)
 //   bg trace [on|off]        log each guard's fight every 2 s (bg fight: our target, the game's target, firing, in that fight)
+//   bones [TARGET|MODEL|cats] [NAME ...]   every bone of a skeleton to lab\bones_<model>.txt (bodyshape::dumpBones): index,
+//                        parent, slot, place in the ped's frame and the names the game resolves (guesses plus NAMEs). TARGET is
+//                        me (default), $ped or A:B; a MODEL is created 3 m ahead, frozen, dumped and kept as $ped; cats
+//                        dumps the domestic, feral and shorthair cats and both bobcats, deleting each after (cat ears research)
 #include "kerosene.h"
 
 #ifndef _WIN32
@@ -302,6 +306,48 @@ void run(const std::vector<std::string>& lines) {
             if (ok) g_lastPed = p;
             util::log("lab: create %016llX %s %llX:%llX", (unsigned long long)k, ok ? "ok" : "FAILED",
                       (unsigned long long)p.a, (unsigned long long)p.b);
+        } else if (cmd == "bones") {
+            std::vector<std::string> extra;
+            for (size_t i = 2; i < t.size(); ++i) extra.push_back(t[i]);
+            const std::string a = arg(1).empty() ? "me" : util::lower(arg(1));
+            auto dump = [&](const Ped& p, const std::string& label) {
+                std::string why, file;
+                // a ped just made may not have its skeleton for a few frames
+                const double end = util::now() + 5.0;
+                bool ok = false;
+                while (!(ok = bodyshape::dumpBones(p, extra, &why, &file)) && why.find("no skeleton") != std::string::npos && util::now() < end) WAIT(100);
+                util::log("lab: bones %s: %s", label.c_str(), ok ? file.c_str() : why.c_str());
+            };
+            auto make = [&](const std::string& model, Ped* out) {
+                const uint64_t k = modelArg(model);
+                game::loadModel(k, 6000);
+                Ped m = game::me();
+                if (!game::createPed(k, game::offset(m, 0, 3, 0), game::heading(m), out)) {
+                    util::log("lab: bones: %s couldn't be created", model.c_str());
+                    return false;
+                }
+                ENTITY::FREEZE_ENTITY_POSITION(*out, TRUE);
+                return true;
+            };
+            if (a == "me" || a == "$ped" || a.find(':') != std::string::npos) {
+                dump(Ped(entityArg(a)), a);
+            } else if (a == "cats") {
+                for (const char* model : {"crm_cat_domestic_m_00", "crm_cat_feral_m_00", "crm_cat_shorthairamerican_m_00",
+                                          "crm_bobcat_florida_m_00", "crm_bobcat_rareblack_m_00"}) {
+                    Ped p;
+                    if (!make(model, &p)) continue;
+                    WAIT(500);
+                    dump(p, model);
+                    game::deleteEntity(p);
+                }
+            } else {
+                Ped p;
+                if (make(arg(1), &p)) {
+                    g_lastPed = p;
+                    WAIT(500);
+                    dump(p, arg(1));
+                }
+            }
         } else if (cmd == "become") {
             bool ok = game::setPlayerModel(modelArg(arg(1)));
             util::log("lab: become %s", ok ? "ok" : "FAILED");
