@@ -395,6 +395,22 @@ void quiet(const Ped& p, bool first) {
 void coat(int k, const Ped& p) {
     Setting& s = g_set[k];
     std::string why;
+    {  // research: what the cat is built from (can its body be taken off and the ears left?)
+        std::vector<metaped::Component> comps;
+        std::string w2;
+        if (metaped::look(p, &comps, &w2)) {
+            std::string list;
+            for (const metaped::Component& c : comps)
+                list += util::fmt("%s%s=%llx", list.empty() ? "" : ", ", metaped::name(c.cat).c_str(), (unsigned long long)c.def);
+            util::log("parts: %s: the cat is built from %zu parts: %s", kDefs[k].key, comps.size(), list.c_str());
+        } else {
+            util::log("parts: %s: the cat's parts can't be read: %s", kDefs[k].key, w2.c_str());
+        }
+        std::vector<metaped::Worn> items;
+        if (metaped::worn(p, &items, &w2))
+            for (const metaped::Worn& it : items)
+                util::log("parts: %s:   item %08x in %s", kDefs[k].key, it.item, metaped::name(it.cat).c_str());
+    }
     if (!s.coat.empty()) {
         std::vector<uint32_t> items;
         for (const std::string& t : util::split(s.coat, ','))
