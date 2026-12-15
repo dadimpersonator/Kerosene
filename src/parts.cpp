@@ -330,7 +330,7 @@ void make(int u) {
     const int k = kUnitKind[u];
     l.making = true;
     const int idx = g_set[k].donor;
-    jobs::post("Worn Parts: the donor", [u, k, idx] {
+    const bool posted = jobs::post("Worn Parts: the donor", [u, k, idx] {
         Live& l = g_live[u];
         const uint64_t key = util::modelKey(kCats[idx].model);
         Ped p;
@@ -341,7 +341,7 @@ void make(int u) {
         if (!ok || !game::exists(p)) {
             l.retryAt = util::now() + 5.0;
             l.why = util::fmt("the game didn't make the %s (trying again)", kCats[idx].label);
-            if (++l.fails <= 3) util::log("parts: %s: %s couldn't be made", kUnitName[u], kCats[idx].model);
+            if (++l.fails <= 10) util::log("parts: %s: %s couldn't be made (try %d)", kUnitName[u], kCats[idx].model, l.fails);
             return;
         }
         if (!g_set[k].on || g_set[k].donor != idx) {  // switched off or another donor chosen meanwhile
@@ -360,6 +360,11 @@ void make(int u) {
         remember();
         util::log("parts: %s: donor %s made (%llx:%llx)", kUnitName[u], kCats[idx].model, (unsigned long long)p.a, (unsigned long long)p.b);
     });
+    if (!posted) {  // the queue is full: try again in a moment
+        l.making = false;
+        l.retryAt = util::now() + 2.0;
+        util::log("parts: %s: the job queue is full; trying again", kUnitName[u]);
+    }
 }
 
 // The donor only stands there: no sounds, no wandering, no idle acts of its own (its ears and tail still move).
@@ -508,8 +513,9 @@ void tickPart(int u, const Ped& me, double now) {
             l.why = "waiting for the left ear's cat";
             return;
         }
-        if (!l.making && now >= l.retryAt && !jobs::busy()) {
-            l.why = "making the donor";
+        if (!l.making && now >= l.retryAt) {  // queued behind any other job (waiting for an empty queue could wait forever)
+            l.why = jobs::busy() ? util::fmt("making the donor (after: %s)", jobs::current()) : std::string("making the donor");
+            util::log("parts: %s: making a donor%s%s", kUnitName[u], jobs::busy() ? ", queued after " : "", jobs::busy() ? jobs::current() : "");
             make(u);
         }
         return;
