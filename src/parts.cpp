@@ -693,6 +693,28 @@ int buildMenu() {
             for (int k = 0; k < KINDS; ++k) g_set[k].on = false, touch(k);
             ui::refresh();
         });
+        m.action("Collect Research Data",
+                 "Runs the memory lab's research round (cat model, a cat made and deleted, your hair) and saves one file to "
+                 "send: Kerosene\\lab\\memlab_report.txt. Changes nothing but a cat made 3 m ahead and deleted again; about 10 s.",
+                 [] {
+                     lab::runLines({
+                         "mem model:crm_cat_feral_m_00 0x300 1",
+                         "memfind model:crm_cat_feral_m_00 j:facial_l_ear1 3 0x400",
+                         "memfind model:crm_cat_feral_m_00 j:skel_tail0 3 0x400",
+                         "memfind model:crm_cat_feral_m_00 s:cat_feral 2 0x400",
+                         "memsnap cat model:crm_cat_feral_m_00 0x400 2",
+                         "create crm_cat_feral_m_00",
+                         "wait 3000",
+                         "memdiff cat",
+                         "memfind $ped p:model:crm_cat_feral_m_00 2 0x400",
+                         "memfind skel:$ped j:facial_l_ear1 2 0x400",
+                         "mem piece:hair 0x200 1",
+                         "memfind me p:piece:hair 3 0x400",
+                         "mem me/0x20 0x300 1",
+                         "memreport delete",
+                     });
+                     util::notify("Collecting research data (about 10 s)...");
+                 });
     };
     for (int id = firstPage; id < ui::menuCount(); ++id) ui::get(id).remember = false;  // parts.ini keeps them
     return root;

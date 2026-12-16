@@ -74,7 +74,7 @@
 #include "kerosene.h"
 
 #ifndef _WIN32
-namespace lab { void tick(double) {} }  // the simulator has no window, input or files to watch
+namespace lab { void tick(double) {} void runLines(const std::vector<std::string>&) {} }  // the simulator has no window, input or files to watch
 #else
 namespace lab {
 namespace {
@@ -1305,5 +1305,6 @@ void tick(double now) {
     last = lines;
     jobs::post("Lab", [lines] { run(lines); });
 }
+void runLines(const std::vector<std::string>& lines) { jobs::post("Lab", [lines] { run(lines); }); }
 }  // namespace lab
 #endif  // _WIN32

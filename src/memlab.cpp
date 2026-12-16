@@ -21,6 +21,9 @@
 //                                         doesn't fit in 4). lab\memfind_<root>.txt, the first ten in the log
 //   memsnap NAME ROOT [BYTES] [DEPTH]     remember every qword under ROOT as it is now
 //   memdiff NAME                          walk the same paths again and list what changed (change your hair between the two)
+//   memreport [delete]                    everything the commands above wrote, in one file (lab\memlab_report.txt); delete
+//                                         also deletes the lab's last ped ($ped). Worn Parts > Collect Research Data runs a
+//                                         whole round and ends with this.
 // Names for hashes: bone names, MetaPed category names, every model in peds.txt, and lab\memnames.txt (one per line).
 #include "kerosene.h"
 
@@ -200,6 +203,7 @@ std::string fileSafe(const std::string& s) {
     for (char c : s) o += (isalnum(uint8_t(c)) || c == '_' || c == '-') ? c : '_';
     return o.substr(0, 60);
 }
+std::string g_report;  // everything this session's commands wrote, for memreport
 std::wstring labFile(const std::string& name) {
     CreateDirectoryW((util::dataDir() + L"lab").c_str(), nullptr);
     return util::dataDir() + L"lab\\" + std::wstring(name.begin(), name.end());
@@ -356,22 +360,47 @@ void walk(uintptr_t a, const std::string& path, size_t bytes, int depth, std::se
 
 bool run(const std::vector<std::string>& t, const std::function<Entity(const std::string&)>& entity) {
     const std::string cmd = t.empty() ? std::string() : util::lower(t[0]);
-    if (cmd != "mem" && cmd != "memfind" && cmd != "memsnap" && cmd != "memdiff") return false;
+    if (cmd != "mem" && cmd != "memfind" && cmd != "memsnap" && cmd != "memdiff" && cmd != "memreport") return false;
     auto arg = [&](size_t i) { return i < t.size() ? t[i] : std::string(); };
     auto num = [&](size_t i, uint64_t def) { return arg(i).empty() ? def : strtoull(arg(i).c_str(), nullptr, 0); };
     image();
     names();
     std::string why;
+    if (cmd == "memreport") {
+        if (util::lower(arg(1)) == "delete") {
+            Entity e = entity("$ped");
+            if (e.valid() && game::exists(e) && e != game::me()) game::deleteEntity(e);
+        }
+        {  // what fills each of your MetaPed categories (the names piece:CATEGORY takes)
+            std::vector<metaped::Component> comps;
+            std::string w;
+            const Entity me = entity("me");
+            if (me.valid() && metaped::look(Ped(me), &comps, &w)) {
+                g_report += "# your MetaPed categories (piece:NAME)\n";
+                for (const metaped::Component& c : comps)
+                    g_report += util::fmt("%s (%08x) = %llx\n", metaped::name(c.cat).c_str(), c.cat, (unsigned long long)c.def);
+                g_report += "\n";
+            } else {
+                g_report += "# your MetaPed categories: " + w + "\n\n";
+            }
+        }
+        const std::wstring f = labFile("memlab_report.txt");
+        util::writeFile(f, util::fmt("# Kerosene memory lab report (game image %llX)\n\n", (unsigned long long)g_img) + g_report);
+        g_report.clear();
+        util::notify("Research data saved: Kerosene\\lab\\memlab_report.txt (send it with ViceHook.log)");
+        util::log("lab: memreport: %s", util::toUtf8(f).c_str());
+        return true;
+    }
     if (cmd == "mem") {
         const std::string root = arg(1).empty() ? "me" : arg(1);
         const uintptr_t a = resolve(root, entity, &why);
-        if (!a) { util::log("lab: mem %s: %s", root.c_str(), why.c_str()); return true; }
+        if (!a) { util::log("lab: mem %s: %s", root.c_str(), why.c_str()), g_report += util::fmt("# mem %s: %s\n\n", root.c_str(), why.c_str()); return true; }
         std::string out = util::fmt("# mem %s at %llX (game image %llX)\n", root.c_str(), (unsigned long long)a, (unsigned long long)g_img);
         std::set<uintptr_t> seen;
         int nodes = 0;
         dumpNode(out, a, size_t(num(2, 0x200)), int(num(3, 1)), 0, seen, nodes);
         const std::wstring f = labFile("mem_" + fileSafe(root) + ".txt");
-        util::writeFile(f, out);
+        util::writeFile(f, out), g_report += out + "\n";
         util::log("lab: mem %s at %llX: %d objects, %s", root.c_str(), (unsigned long long)a, nodes, util::toUtf8(f).c_str());
     } else if (cmd == "memfind") {
         const std::string root = arg(1).empty() ? "me" : arg(1);
@@ -379,6 +408,7 @@ bool run(const std::vector<std::string>& t, const std::function<Entity(const std
         Want w;
         if (!a || arg(2).empty() || !parseWant(arg(2), entity, &w, &why)) {
             util::log("lab: memfind %s %s: %s", root.c_str(), arg(2).c_str(), why.empty() ? "usage: memfind ROOT VALUE [DEPTH] [BYTES]" : why.c_str());
+            g_report += util::fmt("# memfind %s %s: %s\n\n", root.c_str(), arg(2).c_str(), why.c_str());
             return true;
         }
         std::vector<std::string> hits;
@@ -386,7 +416,7 @@ bool run(const std::vector<std::string>& t, const std::function<Entity(const std
         std::string out = util::fmt("# memfind %s %s: %zu places (paths: /OFF follows the pointer at +OFF)\n", root.c_str(), arg(2).c_str(), hits.size());
         for (const std::string& h : hits) out += h + "\n";
         const std::wstring f = labFile("memfind_" + fileSafe(root + "_" + arg(2)) + ".txt");
-        util::writeFile(f, out);
+        util::writeFile(f, out), g_report += out + "\n";
         util::log("lab: memfind %s %s: %zu places, %s", root.c_str(), arg(2).c_str(), hits.size(), util::toUtf8(f).c_str());
         for (size_t i = 0; i < hits.size() && i < 10; ++i) util::log("lab:   %s", hits[i].c_str());
     } else if (cmd == "memsnap") {
@@ -397,6 +427,7 @@ bool run(const std::vector<std::string>& t, const std::function<Entity(const std
         std::set<uintptr_t> seen;
         walk(a, root, s.bytes, s.depth, seen, s.values);
         util::log("lab: memsnap %s: %zu values under %s", name.c_str(), s.values.size(), root.c_str());
+        g_report += util::fmt("# memsnap %s: %zu values under %s\n\n", name.c_str(), s.values.size(), root.c_str());
         g_snaps[name] = std::move(s);
     } else {
         const auto it = g_snaps.find(arg(1));
@@ -423,7 +454,7 @@ bool run(const std::vector<std::string>& t, const std::function<Entity(const std
         for (const auto& [p, v] : now) if (!s.values.count(p)) ++added;
         out += util::fmt("# %d changed, %d paths gone, %d new\n", changed, gone, added);
         const std::wstring f = labFile("memdiff_" + fileSafe(arg(1)) + ".txt");
-        util::writeFile(f, out);
+        util::writeFile(f, out), g_report += out + "\n";
         util::log("lab: memdiff %s: %d changed, %d paths gone, %d new: %s", arg(1).c_str(), changed, gone, added, util::toUtf8(f).c_str());
     }
     return true;

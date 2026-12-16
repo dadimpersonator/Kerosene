@@ -556,7 +556,7 @@ int count();              // remembered options in settings.ini
 void tick(double now);
 }  // namespace remember
 namespace selftest  { void tick(double now); }
-namespace lab       { void tick(double now); }
+namespace lab       { void tick(double now); void runLines(const std::vector<std::string>& lines); }  // runLines: as lab.run, on the worker
 // The lab's memory commands (memlab.cpp): mem, memfind, memsnap, memdiff. False: not one of them.
 namespace memlab    { bool run(const std::vector<std::string>& t, const std::function<Entity(const std::string&)>& entity); }
 namespace anims     { int buildMenu(); }  // scenario animations (animations.cpp)
